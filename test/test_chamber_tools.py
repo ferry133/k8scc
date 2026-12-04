@@ -287,6 +287,7 @@ check("L1 blocked to a person ⇒ the text, then one last line with one link", (
 check("L1b the line names the link on stderr", True, "added the chamber-sign link" in e)
 b2 = sent_body("--to", "@person:fake", Q)[1]
 check("L2 two sends (the second by full id) ⇒ two different nonces", (1, 1, True), (len(LINK.findall(b)), len(LINK.findall(b2)), LINK.findall(b) != LINK.findall(b2)))
+check("L2b the nonce is 16 hex digits, so it never ends in - or _ (#163)", [True, True], [bool(re.fullmatch(r"[0-9a-f]{16}", x)) for x in LINK.findall(b) + LINK.findall(b2)])
 has = "blocked: sign this\nchambersign://request?n=abcDEF12_-\n"
 check("L3 the text already has a link ⇒ sent as it came", has, sent_body("--to", "person", has)[1])
 for lab, bad, why in (("b", "chambersign://request?n=short7x", "a nonce of 7"), ("c", "chambersign://requests", "the old fixed link"),

@@ -425,7 +425,7 @@ check_not "#91: the question for a person is not put in a thread" grep -qE '都 
 check "the policy names the command: chamber members" grep -qF '`chamber members <room>`' "$ch"
 check "the client has that command"                   grep -qF 'elif cmd == "members":' chamber/chamber
 check "the client prints the mark the policy names"   grep -qF '" person" if t in here' chamber/chamber
-check "#162: the link the policy names is the one the client adds" bash -c 'grep -qF "\`chambersign://request?n=…\`" "$1" && grep -qF "\"chambersign://request?n=\" + secrets.token_urlsafe" chamber/chamber' _ "$ch"
+check "#162: the link the policy names is the one the client adds" bash -c 'grep -qF "\`chambersign://request?n=…\`" "$1" && grep -qF "\"chambersign://request?n=\" + secrets.token_hex" chamber/chamber' _ "$ch"
 check "the policy names the exit code for an unknown list, and the client uses it" bash -c 'grep -qF "\`chamber members\` 回 2" "$1" && grep -qF "absent or unreadable\", signers_file()), UNMEASURED)" chamber/chamber' _ "$ch"
 check_not "the policy writes no account name of a person into a --to" grep -qE -- '--to (@?ferry133)' "$ch"
 check "control: that grep can match"                  bash -c 'grep -qE -- "--to (@?ferry133)" <<<"chamber send room --to ferry133 x"'

@@ -268,7 +268,9 @@ def with_sign_link(text, target):
         return text
     if target[1:].split(":", 1)[0] not in people or SIGN_LINK.search(text):
         return text
-    link = "chambersign://request?n=" + secrets.token_urlsafe(9)
+    # hex, so the nonce ends in a letter or digit: whether Element X keeps a
+    # trailing "-" or "_" inside the tappable link is not measured (fleet-ops-b5 on #163)
+    link = "chambersign://request?n=" + secrets.token_hex(8)
     print("chamber: added the chamber-sign link as the last line: %s" % link, file=sys.stderr)
     return text + ("" if text.endswith("\n") else "\n") + "在 chamber-sign 開啟： " + link
 
