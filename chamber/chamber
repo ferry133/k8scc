@@ -41,7 +41,15 @@ question a person has to see is sent without it (k8scc#91).
 
 `send` leaves the message in the room whether or not the recipient is online,
 then reports which it was. TEXT is sent byte-for-byte (use `-` to read stdin),
-so a signed directive survives.
+so a signed directive survives. One exception (k8scc#162): a text whose first
+word is `blocked`, sent --to an account `members` marks `person`, gets a last
+line `在 chamber-sign 開啟： chambersign://request?n=<nonce>`, a fresh random
+nonce each time, unless it already carries such a link. It is plain text in the
+body because Element X makes that tappable and an HTML link not; the link opens
+the person's signing app at that one question. Nothing else is touched: not
+`--to all`, not an agent, not another first word. When the signer list cannot
+be read, who is a person is not known: the text is sent unchanged and stderr
+says so.
 
 `members` prints one line per member: the account, online|offline|unknown,
 `(you)` for the caller, and `person` when the account's name is a principal on
@@ -73,7 +81,7 @@ Configuration
   CHAMBER_CA           CA bundle for a privately signed server
 The credential is never printed.
 """
-import http.client, json, os, re, socket, ssl, subprocess, sys, time, urllib.error, urllib.parse, urllib.request
+import http.client, json, os, re, secrets, socket, ssl, subprocess, sys, time, urllib.error, urllib.parse, urllib.request
 
 OK, FAILED, UNMEASURED, LEFT_OFFLINE, NOTHING = 0, 1, 2, 3, 4
 
@@ -241,6 +249,30 @@ def persons():
         if line and not line.startswith("#"):
             out.update(x for x in line.split()[0].split(",") if x)
     return out
+
+
+# The app (chamber-sign) opens the one message carrying its nonce; a nonce
+# counts only when the next character is none of its own or the text ends.
+SIGN_LINK = re.compile(r"chambersign://request\?n=[A-Za-z0-9_-]{8,64}(?![A-Za-z0-9_-])")
+
+
+def with_sign_link(text, target):
+    """-> the text to send to `target` (k8scc#162): a `blocked` question to a
+    person carries one chambersign link; everything else goes as it came."""
+    if not re.match(r"blocked\b", text):
+        return text
+    people = persons()
+    if not people:
+        print("chamber: no chamber-sign link added: who is a person is not known (the signer list is %s: %s)" % (
+            "empty" if people is not None else "absent or unreadable", signers_file()), file=sys.stderr)
+        return text
+    if target[1:].split(":", 1)[0] not in people or SIGN_LINK.search(text):
+        return text
+    # hex, so the nonce ends in a letter or digit: whether Element X keeps a
+    # trailing "-" or "_" inside the tappable link is not measured (fleet-ops-b5 on #163)
+    link = "chambersign://request?n=" + secrets.token_hex(8)
+    print("chamber: added the chamber-sign link as the last line: %s" % link, file=sys.stderr)
+    return text + ("" if text.endswith("\n") else "\n") + "在 chamber-sign 開啟： " + link
 
 
 def user_id(name, me):
@@ -439,6 +471,7 @@ def main():
             if t not in mem:
                 fail("%s is not a member of %s — nothing sent" % (t, a[0]))
             targets, mentions = [t], {"user_ids": [t]}
+            text = with_sign_link(text, t)
         content = {"msgtype": "m.text", "body": text, "m.mentions": mentions}
         if ref:
             content["chamber.ref"] = ref

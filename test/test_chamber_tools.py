@@ -77,9 +77,11 @@ TCP_URL = "http://127.0.0.1:%d" % tcp.server_address[1]
 open(os.path.join(T, "tok"), "w").write("the-credential\n")
 
 
-def client(url, *args, tokfile=os.path.join(T, "tok")):
+def client(url, *args, tokfile=os.path.join(T, "tok"), signers_dir=None, stdin=None):
     env = {"PATH": os.environ["PATH"], "HOME": T, "CHAMBER_URL": url, "CHAMBER_ACCOUNT": "t", "CHAMBER_TOKEN_FILE": tokfile}
-    r = subprocess.run([sys.executable, "-I", CLIENT, *args], capture_output=True, env=env, cwd=T, timeout=60)
+    if signers_dir is not None:
+        env["CHAMBER_SIGNERS_DIR"] = signers_dir
+    r = subprocess.run([sys.executable, "-I", CLIENT, *args], capture_output=True, env=env, cwd=T, timeout=60, input=stdin)
     return r.returncode, r.stdout.decode().strip(), r.stderr.decode()
 
 
@@ -265,6 +267,46 @@ check("M6 without the variable the home list is the one read (the verifier's def
       ["@fac:fake online person", "@person:fake offline", "@t:fake online (you)"], members_of("room-a", sdir=None)[1])
 shutil.rmtree(os.path.join(T, ".claude"))
 check("M7 members of a room the caller is not in ⇒ 1", 1, members_of("elsewhere")[0])
+
+print("chamber send: a blocked question to a person carries the chamber-sign link (k8scc#162)")
+import re
+LINK = re.compile(r"chambersign://request\?n=([A-Za-z0-9_-]{8,64})(?![A-Za-z0-9_-])")
+signers("person ssh-ed25519 AAAA\n")
+
+
+def sent_body(*args, sdir=SG, stdin=None):
+    n = len(Room.sent)
+    rc, o, e = client(ROOM_URL, "send", "room-a", *args, signers_dir=sdir, stdin=stdin)
+    return rc, (Room.sent[-1]["body"] if len(Room.sent) > n else None), e
+
+
+Q = "blocked: may I delete httproute echo-ext? (request $req1aaaaaaaaa)"
+rc, b, e = sent_body("--to", "person", Q)
+check("L1 blocked to a person ⇒ the text, then one last line with one link", (3, True, 1, True),
+      (rc, b.startswith(Q + "\n在 chamber-sign 開啟： chambersign://request?n="), len(LINK.findall(b)), bool(LINK.findall(b)) and b.endswith(LINK.findall(b)[-1])))
+check("L1b the line names the link on stderr", True, "added the chamber-sign link" in e)
+b2 = sent_body("--to", "@person:fake", Q)[1]
+check("L2 two sends (the second by full id) ⇒ two different nonces", (1, 1, True), (len(LINK.findall(b)), len(LINK.findall(b2)), LINK.findall(b) != LINK.findall(b2)))
+check("L2b the nonce is 16 hex digits, so it never ends in - or _ (#163)", [True, True], [bool(re.fullmatch(r"[0-9a-f]{16}", x)) for x in LINK.findall(b) + LINK.findall(b2)])
+has = "blocked: sign this\nchambersign://request?n=abcDEF12_-\n"
+check("L3 the text already has a link ⇒ sent as it came", has, sent_body("--to", "person", has)[1])
+for lab, bad, why in (("b", "chambersign://request?n=short7x", "a nonce of 7"), ("c", "chambersign://requests", "the old fixed link"),
+                 ("d", "chambersign://request?n=" + "a" * 65, "a nonce of 65 (the next character is the nonce's own)")):
+    b = sent_body("--to", "person", "blocked: x " + bad)[1]
+    check("L3%s control: %s is not a link ⇒ one is added" % (lab, why), 1, len(LINK.findall(b)))
+check("L3e a text ending in a newline gets no empty line", "blocked: x\n在 chamber-sign 開啟： ", sent_body("--to", "person", "blocked: x\n")[1][:len("blocked: x\n在 chamber-sign 開啟： ")])
+for args, why in ((("--to", "fac", Q), "blocked to an agent"), (("--to", "person", "report: done"), "another first word to the person"),
+                  (("--to", "person", "blockedness is a word"), "the first word has to be blocked itself"),
+                  (("--to", "all", Q), "blocked to all")):
+    rc, b, e = sent_body(*args)
+    check("L4 %s ⇒ the body is the text, byte for byte" % why, (args[-1], False), (b, "chamber-sign link" in e))
+D = "chamber-directive v1\nto: t\nblocked words inside\n-----BEGIN SSH SIGNATURE-----\nAAAA\n-----END SSH SIGNATURE-----\n"
+check("L5 a signed directive through stdin to the person ⇒ byte for byte", D, sent_body("--to", "person", "-", stdin=D.encode())[1])
+signers(None)
+rc, b, e = sent_body("--to", "person", Q)
+check("L6 no signer list ⇒ sent unchanged, and stderr says who is a person is not known", (Q, True), (b, "who is a person is not known" in e))
+signers("# nobody\n")
+check("L6b an empty list ⇒ the same", (Q, True), (lambda r: (r[1], "is empty" in r[2]))(sent_body("--to", "person", Q)))
 
 check("R1 control: both names read", (0, "room-a\nroom-b"), client(ROOM_URL, "rooms")[:2])
 Room.name_fault = 404
