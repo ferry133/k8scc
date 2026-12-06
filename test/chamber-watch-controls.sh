@@ -57,6 +57,7 @@ cat > "$work/bin/sleep" <<'EOF'
 #!/usr/bin/env bash
 n=$(( $(cat "$FAKE_DIR/sleeps" 2>/dev/null || echo 0) + 1 ))
 echo "$n" > "$FAKE_DIR/sleeps"
+echo "$1" >> "$FAKE_DIR/sleep.args"
 [ -f "$FAKE_DIR/hook.$n" ] && bash "$FAKE_DIR/hook.$n"
 exit 0
 EOF
@@ -340,6 +341,48 @@ cp pane-gate "$work/nogate/bin/sub/pane-gate"
 env -i PATH="$work/bin:$PATH" HOME="$work/nogate/home" FAKE_DIR="$work/nogate/fake" CHAMBER_URL="unix:/run/chamber/bridge.sock" \
     CHAMBER_BEAT=1 CHAMBER_WATCH_TICKS=1 bash "$work/nogate/bin/sub/chamber-watch" 2>"$work/nogate/stderr"
 check "control: the same copy with the gate beside it (the image's layout) sends the signal" [ "$(beats nogate)" = 1 ]
+
+echo "between beats: the bridge's list is polled (k8scc#166)"
+# beat 4, poll 1: tick, sleep 1, poll, sleep 1, poll, sleep 1, poll, sleep 1, tick
+P="CHAMBER_BEAT=4 CHAMBER_WATCH_POLL=1 CHAMBER_WATCH_TICKS=2"
+# the fake bridge keeps its list; the real one empties it on `announced`
+at2='grep -c "^send-keys -t =claude: -l " "$FAKE_DIR/tmux.log" > "$FAKE_DIR/at2"; rm -f "$FAKE_DIR/pending"'
+setup poll; echo "printf '1 cust-a\\n' > \"\$FAKE_DIR/pending\"" > "$work/poll/fake/hook.1"; echo "$at2" > "$work/poll/fake/hook.2"
+run poll $P
+check "a message that arrives after a beat is typed at the next poll, not the next beat" [ "$(cat "$work/poll/fake/at2")" = 1 ]
+check "… once"                                          [ "$(sends poll)" = 1 ]
+check "… and the bridge is told"                        grep -qx '1 cust-a' "$work/poll/fake/announced"
+check "… and the poll that typed sent no alive signal: two beats, two signals" [ "$(beats poll)" = 2 ]
+setup pollctl; echo "printf '1 cust-a\\n' > \"\$FAKE_DIR/pending\"" > "$work/pollctl/fake/hook.1"; echo "$at2" > "$work/pollctl/fake/hook.2"
+run pollctl CHAMBER_BEAT=4 CHAMBER_WATCH_POLL=4 CHAMBER_WATCH_TICKS=2
+check "control: a poll not shorter than the beat: not typed before the next beat" [ "$(cat "$work/pollctl/fake/at2" 2>/dev/null || echo none)" = none ]
+check "… and typed at that beat"                        [ "$(sends pollctl)" = 1 ]
+check "… one sleep of the whole beat"                   [ "$(tr '\n' ' ' < "$work/pollctl/fake/sleep.args")" = "4 " ]
+setup pollbeat; run pollbeat $P
+check "the polls send no alive signal: two beats, two signals" [ "$(beats pollbeat)" = 2 ]
+check "… the sleeps add up to the beat"                 [ "$(tr '\n' ' ' < "$work/pollbeat/fake/sleep.args")" = "1 1 1 1 " ]
+check "… the list is asked for at each poll"            [ "$(grep -c '^GET http://bridge/bridge/pending ' "$work/pollbeat/fake/curl.log")" = 5 ]
+echo 'wc -l < "$FAKE_DIR/tmux.log" > "$FAKE_DIR/t1"' > "$work/pollbeat/fake/hook.1"
+echo 'wc -l < "$FAKE_DIR/tmux.log" > "$FAKE_DIR/t4"' > "$work/pollbeat/fake/hook.4"
+: > "$work/pollbeat/fake/tmux.log"; rm -f "$work/pollbeat/fake/sleeps"; run pollbeat $P
+check "nothing waiting: the polls do not look at the pane" [ "$(cat "$work/pollbeat/fake/t1")" = "$(cat "$work/pollbeat/fake/t4")" ]
+setup pollbusy; printf '1 cust-a\n' > "$work/pollbusy/fake/pending"; printf '%s' "$BUSY" > "$work/pollbusy/fake/pane"; run pollbusy $P
+check "waiting, a turn is running at every poll: nothing typed" [ "$(sends pollbusy)" = 0 ]
+check "… and the bridge is not told"                    [ ! -s "$work/pollbusy/fake/announced" ]
+# announce's own gate would stop the typing too, and say so; the poll's rule is
+# that a session that is not idle is not even announced to
+check_not "… and no poll writes a line about it"         grep -q 'messages waiting, skipped' "$work/pollbusy/stderr"
+setup pollperm; printf '1 cust-a\n' > "$work/pollperm/fake/pending"; printf '%s' "$PERMISSION" > "$work/pollperm/fake/pane"; run pollperm $P
+check "waiting, a permission prompt is open: no key at all" [ "$(grep -c '^send-keys' "$work/pollperm/fake/tmux.log")" = 0 ]
+check "… and the polls write no line: one, from the first beat" [ "$(grep -c '^chamber-watch: no alive signal: dialog' "$work/pollperm/stderr")" = 1 ]
+setup polldraft; printf '1 cust-a\n' > "$work/polldraft/fake/pending"; printf '%s' "$HALF_TYPED" > "$work/polldraft/fake/pane"; run polldraft $P
+check "waiting, someone typing at the ttyd: nothing typed" [ "$(grep -c '^send-keys' "$work/polldraft/fake/tmux.log")" = 0 ]
+setup pollyoung; printf '1 cust-a\n' > "$work/pollyoung/fake/pending"; date +%s > "$work/pollyoung/fake/session"; run pollyoung $P
+check "waiting, a young session: nothing typed"         [ "$(sends pollyoung)" = 0 ]
+check "… and the polls add no line (one per beat, on change)" [ "$(grep -c 'younger than' "$work/pollyoung/stderr")" = 1 ]
+setup pollbad; run pollbad CHAMBER_WATCH_POLL=0
+check "a poll of 0: not started, said"                  grep -q "CHAMBER_WATCH_POLL '0' is not a positive whole number" "$work/pollbad/stderr"
+check "… and nothing sent"                              [ "$(calls pollbad)" = 0 ]
 
 echo "shipped"
 check "Dockerfile copies chamber-watch to /usr/local/bin" grep -qE '^COPY chamber/chamber-watch /usr/local/bin/chamber-watch$' Dockerfile
