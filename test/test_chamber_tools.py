@@ -77,8 +77,9 @@ TCP_URL = "http://127.0.0.1:%d" % tcp.server_address[1]
 open(os.path.join(T, "tok"), "w").write("the-credential\n")
 
 
-def client(url, *args, tokfile=os.path.join(T, "tok"), signers_dir=None, stdin=None):
+def client(url, *args, tokfile=os.path.join(T, "tok"), signers_dir=None, stdin=None, env_extra=None):
     env = {"PATH": os.environ["PATH"], "HOME": T, "CHAMBER_URL": url, "CHAMBER_ACCOUNT": "t", "CHAMBER_TOKEN_FILE": tokfile}
+    env.update(env_extra or {})
     if signers_dir is not None:
         env["CHAMBER_SIGNERS_DIR"] = signers_dir
     r = subprocess.run([sys.executable, "-I", CLIENT, *args], capture_output=True, env=env, cwd=T, timeout=60, input=stdin)
@@ -274,9 +275,9 @@ LINK = re.compile(r"chambersign://request\?n=([A-Za-z0-9_-]{8,64})(?![A-Za-z0-9_
 signers("person ssh-ed25519 AAAA\n")
 
 
-def sent_body(*args, sdir=SG, stdin=None):
+def sent_body(*args, sdir=SG, stdin=None, env_extra=None):
     n = len(Room.sent)
-    rc, o, e = client(ROOM_URL, "send", "room-a", *args, signers_dir=sdir, stdin=stdin)
+    rc, o, e = client(ROOM_URL, "send", "room-a", *args, signers_dir=sdir, stdin=stdin, env_extra=env_extra)
     return rc, (Room.sent[-1]["body"] if len(Room.sent) > n else None), e
 
 
@@ -302,11 +303,30 @@ for args, why in ((("--to", "fac", Q), "blocked to an agent"), (("--to", "person
     check("L4 %s ⇒ the body is the text, byte for byte" % why, (args[-1], False), (b, "chamber-sign link" in e))
 D = "chamber-directive v1\nto: t\nblocked words inside\n-----BEGIN SSH SIGNATURE-----\nAAAA\n-----END SSH SIGNATURE-----\n"
 check("L5 a signed directive through stdin to the person ⇒ byte for byte", D, sent_body("--to", "person", "-", stdin=D.encode())[1])
+
+print("chamber send: the signing app's own account counts like a person (k8scc#170)")
+Room.presence.update({"@chamber-sign:fake": "online", "@signer-app:fake": "online"})
+for lab, to in (("a", "chamber-sign"), ("b", "@chamber-sign:fake")):
+    rc, b, e = sent_body("--to", to, Q)
+    check("K1%s blocked to %s ⇒ the text, then one link" % (lab, to), (True, 1, True),
+          (b.startswith(Q + "\n在 chamber-sign 開啟： chambersign://request?n="), len(LINK.findall(b)), "added the chamber-sign link" in e))
+check("K2 ack to chamber-sign ⇒ byte for byte", "ack: on it", sent_body("--to", "chamber-sign", "ack: on it")[1])
+check("K3 a text that already has a link, to chamber-sign ⇒ as it came", has, sent_body("--to", "chamber-sign", has)[1])
+check("K4 control: blocked to another agent still gets none", Q, sent_body("--to", "fac", Q)[1])
+OTHER = {"CHAMBER_SIGN_ACCOUNT": "signer-app"}
+check("K5 CHAMBER_SIGN_ACCOUNT names another account ⇒ chamber-sign gets no link", Q, sent_body("--to", "chamber-sign", Q, env_extra=OTHER)[1])
+check("K5b … and that account gets one", 1, len(LINK.findall(sent_body("--to", "signer-app", Q, env_extra=OTHER)[1])))
+check("K5c … and a person still gets one", 1, len(LINK.findall(sent_body("--to", "person", Q, env_extra=OTHER)[1])))
+check("K5d an empty CHAMBER_SIGN_ACCOUNT ⇒ chamber-sign as by default", 1,
+      len(LINK.findall(sent_body("--to", "chamber-sign", Q, env_extra={"CHAMBER_SIGN_ACCOUNT": ""})[1])))
 signers(None)
 rc, b, e = sent_body("--to", "person", Q)
 check("L6 no signer list ⇒ sent unchanged, and stderr says who is a person is not known", (Q, True), (b, "who is a person is not known" in e))
 signers("# nobody\n")
 check("L6b an empty list ⇒ the same", (Q, True), (lambda r: (r[1], "is empty" in r[2]))(sent_body("--to", "person", Q)))
+check("K6 with no person known, chamber-sign still gets its link (it is known by name)", 1, len(LINK.findall(sent_body("--to", "chamber-sign", Q)[1])))
+for k in ("@chamber-sign:fake", "@signer-app:fake"):
+    Room.presence.pop(k)
 
 check("R1 control: both names read", (0, "room-a\nroom-b"), client(ROOM_URL, "rooms")[:2])
 Room.name_fault = 404
