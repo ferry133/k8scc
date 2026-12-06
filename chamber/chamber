@@ -42,7 +42,8 @@ question a person has to see is sent without it (k8scc#91).
 `send` leaves the message in the room whether or not the recipient is online,
 then reports which it was. TEXT is sent byte-for-byte (use `-` to read stdin),
 so a signed directive survives. One exception (k8scc#162): a text whose first
-word is `blocked`, sent --to an account `members` marks `person`, gets a last
+word is `blocked`, sent --to an account `members` marks `person` or to the
+signing app's own account (`chamber-sign`; $CHAMBER_SIGN_ACCOUNT, k8scc#170), gets a last
 line `在 chamber-sign 開啟： chambersign://request?n=<nonce>`, a fresh random
 nonce each time, unless it already carries such a link. It is plain text in the
 body because Element X makes that tappable and an HTML link not; the link opens
@@ -261,6 +262,11 @@ def with_sign_link(text, target):
     person carries one chambersign link; everything else goes as it came."""
     if not re.match(r"blocked\b", text):
         return text
+    # the signing app's own account counts like a person (k8scc#170; ferry133 2026-12-06: requests
+    # name `chamber-sign`, which tells him; the app is signed in as that account and lists what names
+    # it). It is known by name, so it does not wait on the signer list.
+    if target[1:].split(":", 1)[0] == (os.environ.get("CHAMBER_SIGN_ACCOUNT") or "chamber-sign"):
+        return text if SIGN_LINK.search(text) else add_sign_link(text)
     people = persons()
     if not people:
         print("chamber: no chamber-sign link added: who is a person is not known (the signer list is %s: %s)" % (
@@ -268,6 +274,10 @@ def with_sign_link(text, target):
         return text
     if target[1:].split(":", 1)[0] not in people or SIGN_LINK.search(text):
         return text
+    return add_sign_link(text)
+
+
+def add_sign_link(text):
     # hex, so the nonce ends in a letter or digit: whether Element X keeps a
     # trailing "-" or "_" inside the tappable link is not measured (fleet-ops-b5 on #163)
     link = "chambersign://request?n=" + secrets.token_hex(8)
