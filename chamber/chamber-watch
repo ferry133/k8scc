@@ -48,6 +48,17 @@
 # No session => nothing is typed and NOTHING IS STARTED. No message, signed or
 # not, starts a session (ferry133, 2026-11-15).
 #
+# Between two beats it asks the bridge every CHAMBER_WATCH_POLL seconds
+# (default 2) whether anything waits, and when something does and the session
+# is idle it announces at once (k8scc#166): with the announcement inside the
+# beat only, a message waited 0-20 s before the session was told (fleet-ops-b5
+# read 4, 9, 15 and 16 s on jcom, 2026-12-06), while the bridge holds it
+# within its long-poll. The poll only reads the bridge's in-memory list; the
+# pane is looked at only when the list is not empty, and the poll sends no
+# alive signal and writes no line of its own, so the beat (and the bridge's
+# three-beat offline rule) is unchanged. A poll not shorter than the beat
+# means no poll: announcing stays with the beat.
+#
 # CHAMBER_URL empty => off, one line. CHAMBER_WATCH_TICKS=N runs N beats and
 # exits (the controls use it, with a fake `sleep`).
 #
@@ -60,6 +71,7 @@ set -u
 url="${CHAMBER_URL:-}"
 beat="${CHAMBER_BEAT:-20}"
 settle="${CHAMBER_WATCH_SETTLE:-30}"
+poll="${CHAMBER_WATCH_POLL:-2}"
 ticks="${CHAMBER_WATCH_TICKS:-}"
 signers_dir="${CHAMBER_SIGNERS_DIR:-/etc/chamber/signers}"
 session=claude
@@ -73,6 +85,7 @@ case "$url" in
     *) echo "chamber-watch: CHAMBER_URL must be unix:<path> in app (the bridge holds the credential), not started" >&2; exit 0 ;;
 esac
 case "$beat" in ''|*[!0-9]*|0) echo "chamber-watch: CHAMBER_BEAT '$beat' is not a positive whole number, not started" >&2; exit 0 ;; esac
+case "$poll" in ''|*[!0-9]*|0) echo "chamber-watch: CHAMBER_WATCH_POLL '$poll' is not a positive whole number, not started" >&2; exit 0 ;; esac
 case "$settle" in ''|*[!0-9]*) echo "chamber-watch: CHAMBER_WATCH_SETTLE '$settle' is not a whole number, not started" >&2; exit 0 ;; esac
 case "$ticks" in *[!0-9]*) echo "chamber-watch: CHAMBER_WATCH_TICKS '$ticks' is not a whole number, not started" >&2; exit 0 ;; esac
 if ! command -v curl >/dev/null 2>&1; then
@@ -239,18 +252,44 @@ tick() {
     return 0
 }
 
+# quick : between beats. Silent unless it types: no alive signal, no log line
+# for a session that is not idle (the next beat says that, on change).
+quick() {
+    local list state
+    list=$(bridge GET /bridge/pending) || return 0
+    [ -n "$list" ] || return 0
+    state=$(session_state) || return 0
+    [ "$state" = idle ] && announce
+    return 0
+}
+
+# between : the wait from one beat to the next, polling inside it.
+between() {
+    local waited=0
+    while [ $((waited + poll)) -lt "$beat" ]; do
+        sleep "$poll"
+        waited=$((waited + poll))
+        quick
+    done
+    sleep $((beat - waited))
+}
+
 if [ -n "$ticks" ]; then
     i=0
     while [ "$i" -lt "$ticks" ]; do
         tick
         i=$((i + 1))
-        [ "$i" -lt "$ticks" ] && sleep "$beat"
+        [ "$i" -lt "$ticks" ] && between
     done
     exit 0
 fi
 
-echo "chamber-watch: watching the session every ${beat}s, bridge at ${sock}" >&2
+if [ "$poll" -lt "$beat" ]; then
+    echo "chamber-watch: watching the session every ${beat}s and the bridge's list every ${poll}s, bridge at ${sock}" >&2
+else
+    echo "chamber-watch: watching the session every ${beat}s, bridge at ${sock}" >&2
+fi
 while :; do
     tick
-    sleep "$beat"
+    between
 done
