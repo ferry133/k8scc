@@ -87,7 +87,7 @@ Configuration (environment)
   CHAMBER_BRIDGE_IN_APP=1          say in the start line that the credential is inside app
   CHAMBER_ALLOW_INSECURE_HTTP=1    accept an http:// server (the controls' fake only)
 """
-import http.client, http.server, json, os, re, signal, socket, socketserver, ssl, stat, sys, threading, time
+import errno, http.client, http.server, json, os, re, signal, socket, socketserver, ssl, stat, sys, threading, time
 import urllib.error, urllib.parse, urllib.request
 
 SEG = r"[^/?#]+"
@@ -268,7 +268,25 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(raw)))
         self.end_headers()
-        self.wfile.write(raw)
+        # No write for an empty body (k8scc#168). The list of what waits is
+        # empty nearly always, and chamber-watch asks for it every 2 s since
+        # #166; curl closes as soon as it has read `Content-Length: 0`, and
+        # a write of nothing after that met the closed socket now and then
+        # (5 in 1500 on a Mac; three pods every 3-5 min).
+        if raw:
+            self.wfile.write(raw)
+
+    def handle(self):
+        # A client that left before its answer was written is the client's
+        # business, not a fault here: one line, not a traceback (k8scc#168).
+        try:
+            super().handle()
+        except OSError as e:
+            if e.errno not in (errno.EPIPE, errno.ECONNRESET, errno.ENOTCONN):
+                raise
+            path = (getattr(self, "path", "") or "").partition("?")[0]
+            what = "%s %s" % (getattr(self, "command", "") or "?", path) if path.startswith("/bridge/") else "a forwarded request"
+            log("chamber-bridge: the client closed its connection before the answer was written (%s)" % what)
 
     def refuse(self, status, code, why):
         self.answer(status, json.dumps({"errcode": code, "error": why}).encode())

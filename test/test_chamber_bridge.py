@@ -596,6 +596,34 @@ check("Q6 all announced (with junk lines beside): the list is empty again", b"",
 check("Q7 an unknown local path is 404, a wrong method too", [404, 404, 404],
       [raw(SOCK, "GET", "/bridge/nothing")[0], raw(SOCK, "GET", "/bridge/beat")[0], raw(SOCK, "POST", "/bridge/pending")[0]])
 
+
+def hang_up(sock, path):
+    """Send one request and close at once, before the answer: the bridge then
+    writes into a closed socket, every time (the race in k8scc#168 made certain)."""
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s.connect(sock)
+    s.sendall(b"GET " + path.encode() + b" HTTP/1.1\r\nHost: bridge\r\n\r\n")
+    s.close()
+
+
+print("deliver: a client that leaves before its answer (k8scc#168)")
+mark = len(logged(LOG))
+with fake.lock:
+    fake.batches.append([ev({"room": True})])
+until(lambda: raw(SOCK, "GET", "/bridge/pending")[1] == b"1 cust-a\n")
+for _ in range(20):
+    hang_up(SOCK, "/bridge/pending")
+until(lambda: "before the answer was written" in logged(LOG)[mark:], 5)
+time.sleep(0.5)
+tail = logged(LOG)[mark:]
+check("H1 twenty clients that leave at once: no traceback in the log", False, "Traceback" in tail)
+check("H2 … one line each that says so, with the local path", True,
+      tail.count("the client closed its connection before the answer was written (GET /bridge/pending)") >= 1)
+check("H3 … and the next client is answered as before", (200, b"1 cust-a\n"), raw(SOCK, "GET", "/bridge/pending")[:2])
+raw(SOCK, "POST", "/bridge/announced", body=b"1 cust-a\n")
+check("H4 an empty list is still answered 200 with Content-Length 0", (200, b"", True),
+      (lambda r: (r[0], r[1], "Content-Length: 0" in r[2]))(raw(SOCK, "GET", "/bridge/pending")))
+
 print("deliver: what waits for the session survives a restart (k8scc#97)")
 with fake.lock:
     fake.batches.append([ev({"user_ids": ["@im-test:fake"]}), ev({"room": True})])
